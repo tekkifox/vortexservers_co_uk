@@ -1,0 +1,12 @@
+---
+extends: default
+
+rules:
+  # Workflow files start with `name:` by convention, and `on:` is a workflow
+  # key, not a boolean value.
+  document-start: disable
+  truthy:
+    check-keys: false
+  # Long image references and shell lines in the workflows do not wrap.
+  line-length:
+    max: 160

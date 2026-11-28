@@ -1,0 +1,6 @@
+# actionlint's built-in runner-label list can lag GitHub's hosted images.
+# ubuntu-26.04-arm is a GitHub-hosted runner, not a self-hosted one; declaring
+# it here keeps the label check honest without disabling it.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04-arm
