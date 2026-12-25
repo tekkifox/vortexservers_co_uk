@@ -12,25 +12,27 @@ by Ansible on that host.
    `ghcr.io/<owner>/<repo>`, for this repository usually
    `ghcr.io/tekkifox/vortexservers_co_uk:latest`.
 3. On `main` only, the `deploy` job runs on the self-hosted runner labelled
-   `vortexservers` on the `vortex` host and calls the local deploy seat:
+   `vortexservers` on the `vortex` host and calls the collection's local
+   `fleet-deploy` host wrapper:
 
    ```bash
-   sudo -n /usr/local/bin/vortex-deploy vortex-vortexservers-co-uk deploy
+   sudo -n /usr/local/bin/fleet-deploy vortex vortex-vortexservers-co-uk deploy
    ```
 
-   The wrapper validates the stack and supplies the deploy source credential;
-   this repository holds no deploy keys or tokens. The deploy pulls the image,
-   recreates only that stack, and prints the image id. The runner reaches the
-   deploy seat locally on the host; no remote network access is involved.
+   The wrapper validates the host and stack and supplies the deploy source
+   credential; this repository holds no deploy keys or tokens. The deploy pulls
+   the image, recreates only that stack, and prints the image id. The runner
+   reaches the deploy seat locally on the host; no remote network access is
+   involved.
 
 The stack is owned by Ansible, not Portainer. It runs from
 `/home/ross/stacks/vortex-vortexservers-co-uk` on the `vortex` host
 (`vortex-vortexservers-co-uk` / `vortexservers.co.uk`) and was cut over to
 Ansible on 2026-11-14. The Ansible tree that owns it is `tekkifox/vortexservers_iac`,
-which also provides the `vortex-deploy` wrapper; configuration changes belong
-there, not here. The wrapper's contract is `vortex-deploy <stack> deploy`
-(no host argument). The runner account has passwordless sudo for
-`/usr/local/bin/vortex-deploy` only.
+which also provides the `fleet-deploy` host wrapper; configuration changes
+belong there, not here. The wrapper's contract is
+`fleet-deploy [--gitlab-source <sha>] <host> <stack>[,<stack>...] [deploy|restart]`.
+The runner account has passwordless sudo for `/usr/local/bin/fleet-deploy` only.
 
 ## Required GitHub secrets
 
@@ -48,7 +50,7 @@ the job is gated on `github.ref == 'refs/heads/main'`.
 From the `vortex` host, the same deploy wrapper can be run directly:
 
 ```bash
-sudo /usr/local/bin/vortex-deploy "vortex-vortexservers-co-uk" deploy
+sudo /usr/local/bin/fleet-deploy vortex vortex-vortexservers-co-uk deploy
 ```
 
 ## Stack configuration

@@ -183,12 +183,12 @@ jobs:
   # The stack is owned by Ansible on the vortex host and lives at
   # /home/ross/stacks/vortex-vortexservers-co-uk. Stacks are Ansible-managed
   # files on disk, so the deploy job runs on the self-hosted runner on the
-  # vortex host and calls the local deploy seat wrapper. The wrapper validates
-  # the stack name and supplies the deploy source credential; this repository
-  # holds no deploy keys, tokens, or remote access.
+  # vortex host and calls the collection's local fleet-deploy host wrapper.
+  # The wrapper validates the stack name and supplies the deploy source
+  # credential; this repository holds no deploy keys, tokens, or remote access.
   #
   # The runner runs as an unprivileged service account granted passwordless
-  # sudo for /usr/local/bin/vortex-deploy only. See DEPLOYMENT.md.
+  # sudo for /usr/local/bin/fleet-deploy only. See DEPLOYMENT.md.
   deploy:
     name: Deploy vortexservers
     needs: merge
@@ -199,4 +199,4 @@ jobs:
 
     steps:
       - name: Deploy on vortex
-        run: sudo -n /usr/local/bin/vortex-deploy vortex-vortexservers-co-uk deploy
+        run: sudo -n /usr/local/bin/fleet-deploy vortex vortex-vortexservers-co-uk deploy
