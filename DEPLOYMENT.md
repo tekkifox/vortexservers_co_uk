@@ -11,54 +11,34 @@ by Ansible on that host.
    the `merge` job publishes the multi-arch manifest. The image name is
    `ghcr.io/<owner>/<repo>`, for this repository usually
    `ghcr.io/tekkifox/vortexservers_co_uk:latest`.
-3. On `main` only, the `deploy` job runs on a GitHub-hosted runner, joins the
-   tailnet, and asks the deploy gateway to deploy the stack on the `vortex`
-   host:
+3. On `main` only, the `deploy` job runs on the self-hosted runner labelled
+   `vortexservers` on the `vortex` host and calls the collection's local
+   `fleet-deploy` host wrapper:
 
-   ```text
-   deploy vortex vortex-vortexservers-co-uk
+   ```bash
+   sudo -n /usr/local/bin/fleet-deploy vortex vortex-vortexservers-co-uk deploy
    ```
 
-   The runner holds only its own gateway key and the pinned gateway host key.
-   The gateway validates the host and stack and supplies the deploy source
-   credential when it forwards the request; this repository holds no
-   deploy-seat or GitLab token. The forwarded deploy pulls the image, recreates
-   only that stack, and prints the image id.
-
-   The host and stack above must both be in the gateway allowlist. They are not
-   part of the fleet deploy seat: `vortex` is outside the fleet Ansible
-   inventory and its deploy seat is the `vortex-deploy` wrapper in
-   `tekkifox/vortexservers_iac`. The gateway change that adds `vortex` and
-   `vortex-vortexservers-co-uk`, points the hop at the vortex deploy seat, and
-   enrols this repository's public key belongs in the infrastructure-as-code
-   repository; this repository cannot grant itself access.
+   The wrapper validates the host and stack and supplies the deploy source
+   credential; this repository holds no deploy keys or tokens. The deploy pulls
+   the image, recreates only that stack, and prints the image id. The runner
+   reaches the deploy seat locally on the host; no remote network access is
+   involved.
 
 The stack is owned by Ansible, not Portainer. It runs from
 `/home/ross/stacks/vortex-vortexservers-co-uk` on the `vortex` host
 (`vortex-vortexservers-co-uk` / `vortexservers.co.uk`) and was cut over to
 Ansible on 2026-11-14. The Ansible tree that owns it is `tekkifox/vortexservers_iac`,
-which also provides the `vortex-deploy` command; configuration changes belong
-there, not here.
+which also provides the `fleet-deploy` host wrapper; configuration changes
+belong there, not here. The wrapper's contract is
+`fleet-deploy [--gitlab-source <sha>] <host> <stack>[,<stack>...] [deploy|restart]`.
+The runner account has passwordless sudo for `/usr/local/bin/fleet-deploy` only.
 
 ## Required GitHub secrets
 
-The deploy job needs three repository secrets:
-
-- `TS_AUTHKEY` - a reusable, ephemeral Tailscale auth key that joins the runner
-  to the tailnet. It is already present in this repository.
-- `DEPLOY_GATEWAY_SSH_KEY` - the private half of this repository's CI key for
-  the deploy gateway. Its public half must be enrolled in
-  `deploy_gateway_ci_public_keys` in the infrastructure-as-code repository
-  before the first gateway deploy.
-- `DEPLOY_GATEWAY_KNOWN_HOSTS` - the pinned host key line(s) for
-  `deploy-gateway.tail81cbd2.ts.net`, so the runner verifies the gateway instead
-  of trusting it on first use.
-
-Never put a token or key in a command line or a log; the workflow writes them
-from the environment to mode-0600 files.
-
-The old `DEPLOY_SEAT_HOST` and `DEPLOY_SSH_KEY` secrets are no longer read by
-the workflow. Delete them once this change is merged.
+The deploy job needs no repository secrets. It uses only the built-in
+`GITHUB_TOKEN` for the image build and push jobs. Any old deployment secrets
+are no longer read by the workflow and can be removed.
 
 ## Manual deploy
 
@@ -70,7 +50,7 @@ the job is gated on `github.ref == 'refs/heads/main'`.
 From the `vortex` host, the same deploy wrapper can be run directly:
 
 ```bash
-sudo /usr/local/bin/vortex-deploy "vortex-vortexservers-co-uk" deploy
+sudo /usr/local/bin/fleet-deploy vortex vortex-vortexservers-co-uk deploy
 ```
 
 ## Stack configuration

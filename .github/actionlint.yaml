@@ -1,6 +1,10 @@
-# actionlint's built-in runner-label list can lag GitHub's hosted images.
+# actionlint's built-in runner-label list can lag GitHub's hosted images and
+# does not know this repository's self-hosted runner label.
 # ubuntu-26.04-arm is a GitHub-hosted runner, not a self-hosted one; declaring
-# it here keeps the label check honest without disabling it.
+# it here keeps the label check honest without disabling it. vortexservers is
+# the label of the self-hosted runner on the vortex host; the deploy job's
+# runs-on list also includes the built-in self-hosted label.
 self-hosted-runner:
   labels:
     - ubuntu-26.04-arm
+    - vortexservers
