@@ -182,54 +182,21 @@ jobs:
 
   # The stack is owned by Ansible on the vortex host and lives at
   # /home/ross/stacks/vortex-vortexservers-co-uk. Stacks are Ansible-managed
-  # files on disk, so the deploy job asks the deploy seat over the tailnet to
-  # pull and recreate the named stack on the named host, through the seat's
-  # deploy-hop forced command. The seat validates the host and stack and
-  # supplies the deploy source credential; this repository holds only its
-  # deploy-seat key, never a gateway key or GitLab token.
+  # files on disk, so the deploy job runs on the self-hosted runner on the
+  # vortex host and calls the local deploy seat wrapper. The wrapper validates
+  # the stack name and supplies the deploy source credential; this repository
+  # holds no deploy keys, tokens, or remote access.
   #
-  # The runner is GitHub-hosted: it joins the tailnet with a reusable ephemeral
-  # auth key and authenticates to the deploy seat with its own key plus the
-  # pinned seat host key. There is no accept-new and no root SSH from a runner.
-  # See DEPLOYMENT.md.
+  # The runner runs as an unprivileged service account granted passwordless
+  # sudo for /usr/local/bin/vortex-deploy only. See DEPLOYMENT.md.
   deploy:
     name: Deploy vortexservers
     needs: merge
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, vortexservers]
     environment: production
     timeout-minutes: 30
 
     steps:
-      - name: Join the tailnet
-        uses: tailscale/github-action@v4
-        with:
-          authkey: ${{ secrets.TS_AUTHKEY }}
-          hostname: gh-vortexservers-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Install the deploy-seat key and its pinned host key
-        env:
-          SEAT_KEY: ${{ secrets.DEPLOY_SEAT_SSH_KEY }}
-          SEAT_HOST_KEY: ${{ secrets.DEPLOY_SEAT_KNOWN_HOSTS }}
-        run: |
-          set -euo pipefail
-          install -d -m 0700 "$HOME/.ssh"
-          printf '%s\n' "$SEAT_KEY" > "$HOME/.ssh/seat"
-          chmod 0600 "$HOME/.ssh/seat"
-          printf '%s\n' "$SEAT_HOST_KEY" > "$HOME/.ssh/seat_known_hosts"
-          chmod 0600 "$HOME/.ssh/seat_known_hosts"
-
-      - name: Ask the deploy seat to deploy
-        env:
-          TARGET_HOST: vortex
-          TARGET_STACKS: vortex-vortexservers-co-uk
-        run: |
-          set -euo pipefail
-          ssh -T -i "$HOME/.ssh/seat" \
-            -o IdentitiesOnly=yes -o BatchMode=yes \
-            -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$HOME/.ssh/seat_known_hosts" \
-            -o ConnectTimeout=30 \
-            -p 32 \
-            deploy-hop@deploy-seat.tail81cbd2.ts.net \
-            "deploy $TARGET_HOST $TARGET_STACKS"
+      - name: Deploy on vortex
+        run: sudo -n /usr/local/bin/vortex-deploy vortex-vortexservers-co-uk deploy
