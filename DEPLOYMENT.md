@@ -12,42 +12,62 @@ by Ansible on that host.
    `ghcr.io/<owner>/<repo>`, for this repository usually
    `ghcr.io/tekkifox/vortexservers_co_uk:latest`.
 3. On `main` only, the `deploy` job runs on the self-hosted runner labelled
-   `vortexservers` on the `vortex` host and calls the collection's local
-   `fleet-deploy` host wrapper:
+   `vortexservers` on the `vortex` host. The `merge` job exposes the new
+   multi-arch manifest digest as its `digest` output, and the `deploy` job
+   reads the repository secret `VORTEX_IAC_TOKEN` (a GitLab token for GitLab
+   project `90586059`, `tekkifox/vortexservers_iac`). Using the GitLab API it:
+   - fetches the stack's `compose.yaml` and the pin test
+     `test_converge_and_pins.py` from `main`;
+   - if both already pin the new digest, reports the pin as current and skips
+     the commit;
+   - otherwise replaces the image digest in `compose.yaml` (keeping the
+     readable tag) and the matching map value in `test_converge_and_pins.py`,
+     then commits both files to `main` in one commit, for example
+     `ci: pin vortexservers_co_uk to sha256:<short digest>`.
+
+   The `deploy` job then runs the existing single-stack deploy, even when the
+   pin was already current:
 
    ```bash
    sudo -n /usr/local/bin/fleet-deploy vortex vortex-vortexservers-co-uk deploy
    ```
 
    The wrapper validates the host and stack and supplies the deploy source
-   credential; this repository holds no deploy keys or tokens. The deploy pulls
-   the image, recreates only that stack, and prints the image id. The runner
-   reaches the deploy seat locally on the host; no remote network access is
-   involved.
+   credential. Its deploy playbook syncs the stack's plain compose file from
+   the updated `main` in `vortexservers_iac` before pulling and recreating the
+   stack, so the single-stack deploy picks up the newly pinned digest.
 
 The stack is owned by Ansible, not Portainer. It runs from
 `/home/ross/stacks/vortex-vortexservers-co-uk` on the `vortex` host
 (`vortex-vortexservers-co-uk` / `vortexservers.co.uk`) and was cut over to
-Ansible on 2026-11-14. The Ansible tree that owns it is `tekkifox/vortexservers_iac`,
-which also provides the `fleet-deploy` host wrapper; configuration changes
-belong there, not here. The wrapper's contract is
-`fleet-deploy [--gitlab-source <sha>] <host> <stack>[,<stack>...] [deploy|restart]`.
-The runner account has passwordless sudo for `/usr/local/bin/fleet-deploy` only.
+Ansible on 2026-11-14. The Ansible tree that owns it is `tekkifox/vortexservers_iac`
+(GitLab project `90586059`), which is also where configuration changes and the
+digest pin belong, not here. The collection's local
+`fleet-deploy [--gitlab-source <sha>] <host> <stack>[,<stack>...] [deploy|restart]`
+wrapper is the same deploy step the workflow runs. The runner account has
+passwordless sudo for `/usr/local/bin/fleet-deploy` only.
 
 ## Required GitHub secrets
 
-The deploy job needs no repository secrets. It uses only the built-in
-`GITHUB_TOKEN` for the image build and push jobs. Any old deployment secrets
-are no longer read by the workflow and can be removed.
+- `VORTEX_IAC_TOKEN` - GitLab token for project `90586059`
+  (`tekkifox/vortexservers_iac`) with permission to read the repository and
+  commit to `main`. The `deploy` job uses it to pin the image digest before
+  running the single-stack deploy.
+
+The image build and publish jobs use only the built-in `GITHUB_TOKEN`. No other
+repository secrets are required by the workflow.
 
 ## Manual deploy
 
 Dispatch the `Publish Docker image` workflow from the Actions tab with `main`
-selected: the image is rebuilt and the `deploy` job runs. A tag push or a
-dispatch on any other branch publishes an image but skips the deploy, because
-the job is gated on `github.ref == 'refs/heads/main'`.
+selected: the image is rebuilt, the `merge` job exports its manifest digest,
+and the `deploy` job pins that digest in `vortexservers_iac` and runs the
+single-stack deploy. A tag push or a dispatch on any other branch publishes an
+image but skips the deploy, because the job is gated on
+`github.ref == 'refs/heads/main'`.
 
-From the `vortex` host, the same deploy wrapper can be run directly:
+From the `vortex` host, the same deploy wrapper can be run directly, but it
+deploys whatever digest is currently pinned in `vortexservers_iac`:
 
 ```bash
 sudo /usr/local/bin/fleet-deploy vortex vortex-vortexservers-co-uk deploy
@@ -84,5 +104,5 @@ development compose file with a build context.
 
 If the GHCR package is private, the host must be able to pull it: log in to
 `ghcr.io` on the deploy host with a token that has `read:packages`, or make the
-package public. The deploy job itself never pulls the image; the host deploy
-wrapper does.
+package public. The deploy job itself never pulls the image; the single-stack
+deploy on the host pulls the pinned digest.
