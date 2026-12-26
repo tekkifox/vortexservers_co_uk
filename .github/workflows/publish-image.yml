@@ -125,6 +125,8 @@ jobs:
   merge:
     runs-on: ubuntu-latest
     needs: [build, build-arm64]
+    outputs:
+      digest: ${{ steps.manifest.outputs.digest }}
 
     steps:
       - name: Download digests
@@ -180,15 +182,24 @@ jobs:
         run: |
           docker buildx imagetools inspect ghcr.io/${{ github.repository }}:${{ steps.meta.outputs.version }}
 
-  # The stack is owned by Ansible on the vortex host and lives at
-  # /home/ross/stacks/vortex-vortexservers-co-uk. Stacks are Ansible-managed
-  # files on disk, so the deploy job runs on the self-hosted runner on the
-  # vortex host and calls the collection's local fleet-deploy host wrapper.
-  # The wrapper validates the stack name and supplies the deploy source
-  # credential; this repository holds no deploy keys, tokens, or remote access.
-  #
-  # The runner runs as an unprivileged service account granted passwordless
-  # sudo for /usr/local/bin/fleet-deploy only. See DEPLOYMENT.md.
+      - name: Export multi-arch manifest digest
+        id: manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest="$(docker buildx imagetools inspect "ghcr.io/${{ github.repository }}:latest" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Unexpected manifest digest: $digest" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Manifest digest: $digest"
+
+  # The stack is owned by Ansible in tekkifox/vortexservers_iac (GitLab project
+  # 90586059), whose compose file pins this image by digest. The deploy job runs
+  # on the self-hosted runner on the vortex host and reads the repository secret
+  # VORTEX_IAC_TOKEN (a GitLab token for project 90586059) to update that digest
+  # pin on main and start the vortex stacks converge pipeline. See DEPLOYMENT.md.
   deploy:
     name: Deploy vortexservers
     needs: merge
@@ -198,5 +209,174 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - name: Deploy on vortex
-        run: sudo -n /usr/local/bin/fleet-deploy vortex vortex-vortexservers-co-uk deploy
+      - name: Pin digest in vortexservers_iac and converge stack
+        env:
+          DIGEST: ${{ needs.merge.outputs.digest }}
+          VORTEX_IAC_TOKEN: ${{ secrets.VORTEX_IAC_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          BASE = "https://gitlab.com/api/v4/projects/90586059"
+          IMAGE = "ghcr.io/tekkifox/vortexservers_co_uk"
+          COMPOSE_PATH = "ansible/files/stacks/vortex/vortex-vortexservers-co-uk/compose.yaml"
+          TEST_PATH = "ansible/tests/test_converge_and_pins.py"
+          TOKEN = os.environ.get("VORTEX_IAC_TOKEN", "")
+          DIGEST = os.environ.get("DIGEST", "")
+
+
+          def fail(message):
+              print(f"error: {message}", file=sys.stderr)
+              sys.exit(1)
+
+
+          def api(method, path, data=None, raw=False):
+              url = path if path.startswith("https://") else BASE + path
+              headers = {"PRIVATE-TOKEN": TOKEN}
+              body = None
+              if data is not None:
+                  body = json.dumps(data).encode("utf-8")
+                  headers["Content-Type"] = "application/json"
+              request = urllib.request.Request(url, data=body, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      payload = response.read()
+              except urllib.error.HTTPError as exc:
+                  detail = exc.read().decode("utf-8", errors="replace").replace(TOKEN, "***")
+                  fail(f"{method} {path} failed with HTTP {exc.code}: {detail[:1000]}")
+              except urllib.error.URLError as exc:
+                  fail(f"{method} {path} failed: {exc.reason}")
+              if raw:
+                  return payload.decode("utf-8")
+              try:
+                  return json.loads(payload.decode("utf-8"))
+              except ValueError as exc:
+                  fail(f"{method} {path} returned invalid JSON: {exc}")
+
+
+          def fetch_file(path):
+              encoded = urllib.parse.quote(path, safe="")
+              return api("GET", f"/repository/files/{encoded}/raw?ref=main", raw=True)
+
+
+          if not re.fullmatch(r"sha256:[0-9a-f]{64}", DIGEST):
+              fail(f"malformed or missing DIGEST: {DIGEST!r}")
+          if not TOKEN:
+              fail("VORTEX_IAC_TOKEN is not set")
+
+          compose_pattern = re.compile(
+              r'(?m)^([ \t]*(?:image|IMAGE)[ \t]*:[ \t]*["\']?'
+              + re.escape(IMAGE)
+              + r'(?::[^@\s"\']+)?@)sha256:[0-9a-f]{64}(["\']?[ \t]*\r?)$'
+          )
+          test_pattern = re.compile(
+              r'("' + re.escape(IMAGE) + r'"[ \t]*:[ \t]*")sha256:[0-9a-f]{64}(")'
+          )
+
+          compose = fetch_file(COMPOSE_PATH)
+          test_file = fetch_file(TEST_PATH)
+
+          compose_matches = list(compose_pattern.finditer(compose))
+          if len(compose_matches) != 1:
+              fail(
+                  f"expected exactly 1 digest-pinned image line for {IMAGE} in "
+                  f"{COMPOSE_PATH}, found {len(compose_matches)}"
+              )
+          test_matches = list(test_pattern.finditer(test_file))
+          if len(test_matches) != 1:
+              fail(
+                  f"expected exactly 1 digest map entry for {IMAGE!r} in "
+                  f"{TEST_PATH}, found {len(test_matches)}"
+              )
+
+          current_compose_digest = re.search(r"sha256:[0-9a-f]{64}", compose_matches[0].group(0)).group(0)
+          current_test_digest = re.search(r"sha256:[0-9a-f]{64}", test_matches[0].group(0)).group(0)
+          if current_compose_digest == DIGEST and current_test_digest == DIGEST:
+              print(f"Pin for {IMAGE} is current at {DIGEST}")
+              sys.exit(0)
+
+          new_compose = compose_pattern.sub(lambda m: m.group(1) + DIGEST + m.group(2), compose)
+          new_test = test_pattern.sub(lambda m: m.group(1) + DIGEST + m.group(2), test_file)
+          short_digest = DIGEST[:19]
+          message = f"ci: pin vortexservers_co_uk to {short_digest}"
+          commit = api(
+              "POST",
+              "/repository/commits",
+              {
+                  "branch": "main",
+                  "commit_message": message,
+                  "actions": [
+                      {"action": "update", "file_path": COMPOSE_PATH, "content": new_compose},
+                      {"action": "update", "file_path": TEST_PATH, "content": new_test},
+                  ],
+              },
+          )
+          print(f"Committed {commit.get('short_id') or commit.get('id')}: {message}")
+
+          pipeline = api(
+              "POST",
+              "/pipeline",
+              {
+                  "ref": "main",
+                  "inputs": {
+                      "pipeline_kind": "converge",
+                      "converge_host": "vortex",
+                      "converge_mode": "stacks",
+                      "converge_ref": "main",
+                      "allow_non_main": "false",
+                  },
+              },
+          )
+          pipeline_id = pipeline.get("id")
+          if not isinstance(pipeline_id, int):
+              fail(f"pipeline response has no id: {pipeline!r}")
+          pipeline_url = pipeline.get("web_url", "")
+          print(f"Triggered pipeline {pipeline_id}: {pipeline_url}")
+
+          deadline = time.monotonic() + 25 * 60
+          job = None
+          while time.monotonic() < deadline:
+              jobs = api("GET", f"/pipelines/{pipeline_id}/jobs?per_page=100")
+              if isinstance(jobs, list):
+                  for candidate in jobs:
+                      if candidate.get("name") == "converge_vortex":
+                          job = candidate
+                          break
+              if job is not None:
+                  break
+              time.sleep(10)
+          if job is None:
+              fail(f"timed out waiting for converge_vortex job in pipeline {pipeline_url}")
+
+          job_id = job.get("id")
+          if not isinstance(job_id, int):
+              fail(f"converge_vortex job has no id: {job!r}")
+          api("POST", f"/jobs/{job_id}/play")
+          print(f"Playing converge_vortex job {job_id}: {job.get('web_url', '')}")
+
+          status = job.get("status")
+          while time.monotonic() < deadline:
+              job = api("GET", f"/jobs/{job_id}")
+              status = job.get("status")
+              if status == "success":
+                  print(f"converge_vortex job succeeded: {job.get('web_url', '')}")
+                  sys.exit(0)
+              if status in ("failed", "canceled"):
+                  print(
+                      f"converge_vortex job {status}: {job.get('web_url', '')}",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              time.sleep(10)
+          fail(
+              f"timed out after 25 minutes waiting for converge_vortex job "
+              f"{job.get('web_url', '')} (last status: {status})"
+          )
+          PY
