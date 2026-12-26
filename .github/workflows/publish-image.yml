@@ -197,9 +197,13 @@ jobs:
 
   # The stack is owned by Ansible in tekkifox/vortexservers_iac (GitLab project
   # 90586059), whose compose file pins this image by digest. The deploy job runs
-  # on the self-hosted runner on the vortex host and reads the repository secret
+  # on the self-hosted runner on the vortex host. It uses the repository secret
   # VORTEX_IAC_TOKEN (a GitLab token for project 90586059) to update that digest
-  # pin on main and start the vortex stacks converge pipeline. See DEPLOYMENT.md.
+  # pin on main, then calls the collection's local fleet-deploy wrapper for the
+  # single-stack deploy. The wrapper validates the host and stack and supplies
+  # the deploy source credential; it runs even when the pin was already current.
+  # The runner runs as an unprivileged service account granted passwordless
+  # sudo for /usr/local/bin/fleet-deploy only. See DEPLOYMENT.md.
   deploy:
     name: Deploy vortexservers
     needs: merge
@@ -209,7 +213,7 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - name: Pin digest in vortexservers_iac and converge stack
+      - name: Pin digest in vortexservers_iac
         env:
           DIGEST: ${{ needs.merge.outputs.digest }}
           VORTEX_IAC_TOKEN: ${{ secrets.VORTEX_IAC_TOKEN }}
@@ -219,7 +223,6 @@ jobs:
           import os
           import re
           import sys
-          import time
           import urllib.error
           import urllib.parse
           import urllib.request
@@ -319,64 +322,7 @@ jobs:
               },
           )
           print(f"Committed {commit.get('short_id') or commit.get('id')}: {message}")
-
-          pipeline = api(
-              "POST",
-              "/pipeline",
-              {
-                  "ref": "main",
-                  "inputs": {
-                      "pipeline_kind": "converge",
-                      "converge_host": "vortex",
-                      "converge_mode": "stacks",
-                      "converge_ref": "main",
-                      "allow_non_main": "false",
-                  },
-              },
-          )
-          pipeline_id = pipeline.get("id")
-          if not isinstance(pipeline_id, int):
-              fail(f"pipeline response has no id: {pipeline!r}")
-          pipeline_url = pipeline.get("web_url", "")
-          print(f"Triggered pipeline {pipeline_id}: {pipeline_url}")
-
-          deadline = time.monotonic() + 25 * 60
-          job = None
-          while time.monotonic() < deadline:
-              jobs = api("GET", f"/pipelines/{pipeline_id}/jobs?per_page=100")
-              if isinstance(jobs, list):
-                  for candidate in jobs:
-                      if candidate.get("name") == "converge_vortex":
-                          job = candidate
-                          break
-              if job is not None:
-                  break
-              time.sleep(10)
-          if job is None:
-              fail(f"timed out waiting for converge_vortex job in pipeline {pipeline_url}")
-
-          job_id = job.get("id")
-          if not isinstance(job_id, int):
-              fail(f"converge_vortex job has no id: {job!r}")
-          api("POST", f"/jobs/{job_id}/play")
-          print(f"Playing converge_vortex job {job_id}: {job.get('web_url', '')}")
-
-          status = job.get("status")
-          while time.monotonic() < deadline:
-              job = api("GET", f"/jobs/{job_id}")
-              status = job.get("status")
-              if status == "success":
-                  print(f"converge_vortex job succeeded: {job.get('web_url', '')}")
-                  sys.exit(0)
-              if status in ("failed", "canceled"):
-                  print(
-                      f"converge_vortex job {status}: {job.get('web_url', '')}",
-                      file=sys.stderr,
-                  )
-                  sys.exit(1)
-              time.sleep(10)
-          fail(
-              f"timed out after 25 minutes waiting for converge_vortex job "
-              f"{job.get('web_url', '')} (last status: {status})"
-          )
           PY
+
+      - name: Deploy on vortex
+        run: sudo -n /usr/local/bin/fleet-deploy vortex vortex-vortexservers-co-uk deploy
